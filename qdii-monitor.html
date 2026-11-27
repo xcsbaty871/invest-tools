@@ -155,11 +155,12 @@
 <div class="filter-row">
   <select class="filter-select" id="filterLimit" onchange="applyFilters()">
     <option value="all">全部额度</option>
+    <option value="unlimited">不限额</option>
     <option value="500+">限购 ≥ 500元</option>
     <option value="200+">限购 ≥ 200元</option>
     <option value="100+">限购 ≥ 100元</option>
     <option value="50+">限购 ≥ 50元</option>
-    <option value="10">限购 = 10元</option>
+    <option value="10">限购 ≤ 10元</option>
     <option value="paused">仅看暂停</option>
     <option value="open">仅看可申购</option>
   </select>
@@ -174,16 +175,24 @@
 </div>
 <div class="grid" id="cardGrid"></div>
 <div class="legend">
-  <div class="legend-item"><div class="legend-dot" style="background:var(--green)"></div> 限购 ≥ 100元</div>
-  <div class="legend-item"><div class="legend-dot" style="background:var(--yellow)"></div> 限购 50元</div>
-  <div class="legend-item"><div class="legend-dot" style="background:var(--blue)"></div> 限购 10元</div>
+  <div class="legend-item"><div class="legend-dot" style="background:var(--green)"></div> 限购 ≥ 100元 / 不限额</div>
+  <div class="legend-item"><div class="legend-dot" style="background:var(--yellow)"></div> 限购 50~99元</div>
+  <div class="legend-item"><div class="legend-dot" style="background:var(--blue)"></div> 限购 < 50元</div>
   <div class="legend-item"><div class="legend-dot" style="background:var(--red)"></div> 暂停申购</div>
+  <div class="legend-item" style="margin-left:auto">涨幅配色: <span style="color:var(--red)">▲红涨</span> / <span style="color:var(--green)">▼绿跌</span>（A股惯例）</div>
 </div>
 <div class="toast" id="toast"></div>
 </div>
 <script>
-// ─── 数据源 (feixia.org 2026-05-29) ─────────────────────────────────────
-const rawData = [
+// ═══════════════════════════════════════════════════════════════════════
+//  数据架构:
+//  · 运行时数据 = data/qdii-data.json，由 scrape_qdii.py 通过 GitHub Actions
+//    每个交易日(北京 09:35 / 15:05)自动抓取天天基金接口并提交，Pages 自动部署
+//  · 本文件内置一份 2026-05-29 的静态快照，仅当在线 json 加载失败时兜底显示，
+//    页面会以黄点 + 文案明确提示当前是快照数据
+// ═══════════════════════════════════════════════════════════════════════
+const SNAPSHOT_DATE = '2026-05-29';
+const FALLBACK_DATA = [
   // 纳斯达克100
   { name: "大成纳斯达克100ETF联接(QDII)A", code: "000834", type: "nasdaq", limit: 50, status: "open", ret: 31.21, scale: 34.53 },
   { name: "大成纳斯达克100ETF联接(QDII)C", code: "008971", type: "nasdaq", limit: 50, status: "open", ret: 30.81, scale: 6.85 },
@@ -231,40 +240,47 @@ const rawData = [
   { name: "国泰标普500ETF发起联接(QDII)C", code: "017030", type: "sp500", limit: 0, status: "paused", ret: 17.26, scale: 0.65 },
 ];
 
+// ─── 运行时状态 ───
+let rawData = [...FALLBACK_DATA];   // 先渲染快照保证秒开，在线数据到达后覆盖
+let usingLive = false;
+let lastUpdated = null;
 let currentTab = 'all';
-let filtered = [...rawData];
+let filtered = [];
 
 function formatScale(s) {
-  if (s >= 100) return s.toFixed(1) + '亿';
-  if (s >= 10) return s.toFixed(1) + '亿';
-  if (s >= 1) return s.toFixed(2) + '亿';
+  if (s == null) return '—';
   return s.toFixed(2) + '亿';
 }
 
-function getLimitColor(limit, status) {
+function getLimitBadge(limit, status) {
   if (status === 'paused') return { bg: 'red-bg', text: '🔴 暂停', color: 'var(--red)' };
+  if (limit == null) return { bg: 'green-bg', text: '不限额', color: 'var(--green)' };
   if (limit >= 100) return { bg: 'green-bg', text: limit + '元/天', color: 'var(--green)' };
-  if (limit === 50) return { bg: 'yellow-bg', text: '50元/天', color: 'var(--yellow)' };
-  return { bg: 'blue-bg', text: '10元/天', color: 'var(--blue)' };
+  if (limit >= 50) return { bg: 'yellow-bg', text: limit + '元/天', color: 'var(--yellow)' };
+  return { bg: 'blue-bg', text: limit + '元/天', color: 'var(--blue)' };
 }
 
 function getProgressWidth(limit, status) {
   if (status === 'paused') return 0;
+  if (limit == null) return 100;
   return Math.min(100, (limit / 500) * 100);
 }
 
 function getProgressColor(limit, status) {
   if (status === 'paused') return 'var(--red)';
-  if (limit >= 100) return 'var(--green)';
-  if (limit === 50) return 'var(--yellow)';
+  if (limit == null || limit >= 100) return 'var(--green)';
+  if (limit >= 50) return 'var(--yellow)';
   return 'var(--blue)';
 }
 
 function renderCard(f) {
-  const lc = getLimitColor(f.limit, f.status);
+  const lc = getLimitBadge(f.limit, f.status);
   const typeLabel = f.type === 'nasdaq' ? '纳指100' : '标普500';
   const typeColor = f.type === 'nasdaq' ? 'var(--accent)' : 'var(--pink)';
-  const retColor = f.ret >= 25 ? 'var(--green)' : f.ret >= 20 ? 'var(--blue)' : 'var(--text)';
+  // 涨红跌绿（A股惯例）
+  const retColor = f.ret == null ? 'var(--text)' : (f.ret > 0 ? 'var(--red)' : f.ret < 0 ? 'var(--green)' : 'var(--text)');
+  const retArrow = f.ret == null ? '' : (f.ret > 0 ? '▲' : f.ret < 0 ? '▼' : '');
+  const retText = f.ret == null ? '—' : retArrow + Math.abs(f.ret).toFixed(2) + '%';
   const progressW = getProgressWidth(f.limit, f.status);
   const progressColor = getProgressColor(f.limit, f.status);
   return `
@@ -272,14 +288,14 @@ function renderCard(f) {
       <div class="card-header">
         <div>
           <div class="card-title">${f.name.replace('(QDII)','').replace('(QDII-LOF)','').replace('ETF联接','ETF联').replace('指数发起式','指数')}</div>
-          <div class="card-code">${f.code}</div>
+          <div class="card-code">${f.code}${f.nav_date ? ' · 净值日 ' + f.nav_date : ''}</div>
         </div>
         <div class="limit-badge ${lc.bg}">${lc.text}</div>
       </div>
       <div class="card-stats">
         <div class="stat">
           <div class="stat-label">近一年涨幅</div>
-          <div class="stat-value" style="color:${retColor}">+${f.ret.toFixed(2)}%</div>
+          <div class="stat-value" style="color:${retColor}">${retText}</div>
         </div>
         <div class="stat">
           <div class="stat-label">基金规模</div>
@@ -292,23 +308,29 @@ function renderCard(f) {
       <div class="tag-row" style="margin-top:10px">
         <span class="tag" style="background:${typeColor}22;color:${typeColor}">${typeLabel}</span>
         ${f.status === 'paused' ? '<span class="tag paused">暂停申购</span>' : ''}
-        ${f.limit === 10 ? '<span class="tag" style="background:rgba(234,179,8,0.12);color:var(--yellow)">⚠️ 限额极低</span>' : ''}
+        ${f.limit != null && f.limit <= 10 ? '<span class="tag" style="background:rgba(234,179,8,0.12);color:var(--yellow)">⚠️ 限额≤10元</span>' : ''}
+        ${f.sgzt ? '<span class="tag">状态: ' + f.sgzt + '</span>' : ''}
       </div>
     </div>`;
+}
+
+function bestLimitText(list) {
+  const open = list.filter(f => f.status === 'open');
+  if (open.some(f => f.limit == null)) return '不限';
+  const m = Math.max(0, ...open.map(f => f.limit || 0));
+  return m > 0 ? m + '元' : '—';
 }
 
 function renderSummary() {
   const nasdaq = rawData.filter(f => f.type === 'nasdaq');
   const sp = rawData.filter(f => f.type === 'sp500');
   const paused = rawData.filter(f => f.status === 'paused').length;
-  const bestNasdaq = Math.max(...nasdaq.filter(f => f.status === 'open').map(f => f.limit));
-  const bestSp = Math.max(...sp.filter(f => f.status === 'open').map(f => f.limit));
   document.getElementById('summaryBar').innerHTML = `
     <div class="summary-card"><div class="label">纳指100可申购</div><div class="value green">${nasdaq.filter(f => f.status === 'open').length}只</div></div>
     <div class="summary-card"><div class="label">标普500可申购</div><div class="value blue">${sp.filter(f => f.status === 'open').length}只</div></div>
     <div class="summary-card"><div class="label">全部暂停</div><div class="value red">${paused}只</div></div>
-    <div class="summary-card"><div class="label">纳指最高限额</div><div class="value green">${bestNasdaq}元</div></div>
-    <div class="summary-card"><div class="label">标普最高限额</div><div class="value blue">${bestSp}元</div></div>`;
+    <div class="summary-card"><div class="label">纳指最高限额</div><div class="value green">${bestLimitText(nasdaq)}</div></div>
+    <div class="summary-card"><div class="label">标普最高限额</div><div class="value blue">${bestLimitText(sp)}</div></div>`;
 }
 
 function applyFilters() {
@@ -319,19 +341,20 @@ function applyFilters() {
   let list = [...rawData];
   if (tab === 'nasdaq') list = list.filter(f => f.type === 'nasdaq');
   else if (tab === 'sp500') list = list.filter(f => f.type === 'sp500');
-  if (limitFilter === '500+') list = list.filter(f => f.limit >= 500);
-  else if (limitFilter === '200+') list = list.filter(f => f.limit >= 200);
-  else if (limitFilter === '100+') list = list.filter(f => f.limit >= 100);
-  else if (limitFilter === '50+') list = list.filter(f => f.limit >= 50);
-  else if (limitFilter === '10') list = list.filter(f => f.limit === 10);
+  if (limitFilter === 'unlimited') list = list.filter(f => f.status === 'open' && f.limit == null);
+  else if (limitFilter === '500+') list = list.filter(f => f.limit != null && f.limit >= 500);
+  else if (limitFilter === '200+') list = list.filter(f => f.limit != null && f.limit >= 200);
+  else if (limitFilter === '100+') list = list.filter(f => f.limit != null && f.limit >= 100);
+  else if (limitFilter === '50+') list = list.filter(f => f.limit != null && f.limit >= 50);
+  else if (limitFilter === '10') list = list.filter(f => f.limit != null && f.limit <= 10);
   else if (limitFilter === 'paused') list = list.filter(f => f.status === 'paused');
   else if (limitFilter === 'open') list = list.filter(f => f.status === 'open');
   if (search) list = list.filter(f => f.name.toLowerCase().includes(search) || f.code.includes(search));
-  if (sort === 'limit-desc') list.sort((a, b) => b.limit - a.limit);
-  else if (sort === 'limit-asc') list.sort((a, b) => a.limit - b.limit);
-  else if (sort === 'return-desc') list.sort((a, b) => b.ret - a.ret);
-  else if (sort === 'return-asc') list.sort((a, b) => a.ret - b.ret);
-  else if (sort === 'scale-desc') list.sort((a, b) => b.scale - a.scale);
+  if (sort === 'limit-desc') list.sort((a, b) => (b.limit ?? Infinity) - (a.limit ?? Infinity));
+  else if (sort === 'limit-asc') list.sort((a, b) => (a.limit ?? Infinity) - (b.limit ?? Infinity));
+  else if (sort === 'return-desc') list.sort((a, b) => (b.ret ?? -Infinity) - (a.ret ?? -Infinity));
+  else if (sort === 'return-asc') list.sort((a, b) => (a.ret ?? Infinity) - (b.ret ?? Infinity));
+  else if (sort === 'scale-desc') list.sort((a, b) => (b.scale ?? 0) - (a.scale ?? 0));
   filtered = list;
   const grid = document.getElementById('cardGrid');
   if (filtered.length === 0) grid.innerHTML = '<div class="empty-state">没有找到符合条件的基金 🧐</div>';
@@ -353,23 +376,48 @@ function showToast(msg) {
   setTimeout(() => t.classList.remove('show'), 2500);
 }
 
-async function refreshData() {
-  const btn = document.getElementById('btnRefresh');
-  btn.disabled = true;
-  btn.textContent = '⏳ 刷新中...';
-  await new Promise(r => setTimeout(r, 600));
-  const now = new Date();
-  const timeStr = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0') + ' ' + String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
-  document.getElementById('refreshTime').textContent = '手动刷新: ' + timeStr;
-  document.getElementById('statusDot').classList.remove('stale');
-  showToast('✅ 已更新 ' + timeStr + '，数据源: feixia.org');
-  btn.disabled = false;
-  btn.textContent = '🔄 刷新数据';
+function setHeader() {
+  const dot = document.getElementById('statusDot');
+  const t = document.getElementById('refreshTime');
+  if (usingLive) {
+    dot.classList.remove('stale');
+    t.textContent = '数据更新: ' + lastUpdated + ' · 来源: 天天基金';
+  } else {
+    dot.classList.add('stale');
+    t.textContent = '⚠️ 快照数据 ' + SNAPSHOT_DATE + ' · 在线加载失败，点击右侧刷新重试';
+  }
 }
 
+// 拉取在线数据（由 scrape_qdii.py 定时生成）
+async function loadData(manual) {
+  const btn = document.getElementById('btnRefresh');
+  if (manual) { btn.disabled = true; btn.textContent = '⏳ 拉取中...'; }
+  try {
+    const resp = await fetch('data/qdii-data.json?ts=' + Date.now(), { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const d = await resp.json();
+    if (!d.funds || !d.funds.length) throw new Error('数据为空');
+    rawData = d.funds;
+    lastUpdated = d.updated_at;
+    usingLive = true;
+    renderSummary(); applyFilters(); setHeader();
+    showToast('✅ 数据已更新 · ' + d.updated_at);
+  } catch (e) {
+    if (!usingLive) {
+      rawData = [...FALLBACK_DATA];
+      renderSummary(); applyFilters(); setHeader();
+    }
+    if (manual) showToast('⚠️ 在线数据拉取失败(' + e.message + ')，当前仍为 ' + (usingLive ? '上次在线数据' : SNAPSHOT_DATE + ' 快照'));
+  }
+  if (manual) { btn.disabled = false; btn.textContent = '🔄 刷新数据'; }
+}
+
+function refreshData() { loadData(true); }
+
+// 初始化：先渲染内置快照保证秒开，再异步拉在线数据覆盖
 renderSummary();
 applyFilters();
-document.getElementById('refreshTime').textContent = '数据来源: feixia.org (2026-05-29)';
+loadData(false);
 </script>
 </body>
 </html>
